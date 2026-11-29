@@ -28090,7 +28090,8 @@ MessageId MessagesManager::get_next_yet_unsent_message_id(Dialog *d) const {
 
 MessageId MessagesManager::get_next_local_message_id(Dialog *d) {
   auto message_id = get_next_message_id(d, MessageType::Local);
-  while (get_message_force(d, message_id, "get_next_local_message_id") != nullptr) {
+  while (get_message_force(d, message_id, "get_next_local_message_id") != nullptr ||
+         is_deleted_message(d, message_id)) {
     message_id = message_id.get_next_message_id(MessageType::Local);
   }
   return message_id;
