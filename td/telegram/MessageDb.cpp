@@ -180,7 +180,7 @@ Status init_message_db(SqliteDb &db, int32 version) {
 
 // NB: must happen inside a transaction
 Status drop_message_db(SqliteDb &db, int32 version) {
-  LOG(WARNING) << "Drop message database " << tag("version", version)
+  LOG(INFO) << "Drop message database " << tag("version", version)
                << tag("current_db_version", current_db_version());
   auto status = db.exec("DROP TABLE IF EXISTS messages");
   auto fts_status = db.exec("DROP TABLE IF EXISTS messages_fts");

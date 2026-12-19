@@ -70,7 +70,7 @@ Status init_story_db(SqliteDb &db, int32 version) {
 // NB: must happen inside a transaction
 Status drop_story_db(SqliteDb &db, int32 version) {
   if (version != 0) {
-    LOG(WARNING) << "Drop story database " << tag("version", version)
+    LOG(INFO) << "Drop story database " << tag("version", version)
                  << tag("current_db_version", current_db_version());
   }
   auto status = db.exec("DROP TABLE IF EXISTS stories");
