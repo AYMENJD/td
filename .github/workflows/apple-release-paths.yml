@@ -22,7 +22,9 @@ jobs:
         run: |
           set -euo pipefail
           td_path="$(pwd -P)"
-          source <(sed -n '/^path_map=/p' example/ios/build.sh)
+          map_definition="$(mktemp)"
+          sed -n '/^path_map=/p' example/ios/build.sh > "$map_definition"
+          source "$map_definition"
           test -n "$path_map"
           xcodebuild -version
 
