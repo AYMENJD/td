@@ -1,0 +1,61 @@
+name: Apple release path verification
+
+on:
+  push:
+    branches:
+      - ci/apple-release-build-paths
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Compare macOS and iOS Release archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          td_path="$(pwd -P)"
+          source <(sed -n '/^path_map=/p' example/ios/build.sh)
+          test -n "$path_map"
+          xcodebuild -version
+
+          for platform in macos ios; do
+            platform_args=("-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64")
+            if [[ "$platform" == ios ]]; then
+              platform_args=("-DCMAKE_TOOLCHAIN_FILE=$td_path/CMake/iOS.cmake" -DIOS_PLATFORM=OS)
+            fi
+
+            for mode in baseline remapped; do
+              build="$td_path/.apple-path-ci/$platform-$mode"
+              flags=""
+              if [[ "$mode" == remapped ]]; then
+                flags="$path_map"
+              fi
+              echo "::group::$platform $mode"
+              CFLAGS="$flags" CXXFLAGS="$flags" cmake -S . -B "$build" \
+                -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+                -DTDUTILS_MIME_TYPE=OFF -DTDUTILS_USE_EXTERNAL_DEPENDENCIES=OFF \
+                -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON "${platform_args[@]}"
+              cmake --build "$build" --target tdutils --parallel 4
+              archive="$build/tdutils/libtdutils.a"
+              xcrun lipo -archs "$archive"
+              strings -a "$archive" > "$build/archive-strings.txt"
+              if [[ "$mode" == baseline ]]; then
+                grep -Fx "$td_path/tdutils/td/utils/logging.cpp" "$build/archive-strings.txt"
+              else
+                grep -Fx 'tdutils/td/utils/logging.cpp' "$build/archive-strings.txt"
+                if grep -F "$td_path/" "$build/archive-strings.txt"; then
+                  echo 'Absolute checkout paths remain in libtdutils.a'
+                  exit 1
+                fi
+              fi
+              echo "::endgroup::"
+            done
+          done
