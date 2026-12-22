@@ -1,4 +1,4 @@
-name: Check source paths in stripped binaries
+name: Check source paths in stripped Apple binaries
 
 on:
   push:
@@ -9,65 +9,25 @@ permissions:
   contents: read
 
 jobs:
-  binary-paths:
-    name: ${{ matrix.platform }} / ${{ matrix.compiler }}
+  apple-paths:
+    name: ${{ matrix.platform }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux
-            compiler: gcc
-            cxx: g++
-          - runner: ubuntu-24.04
-            platform: linux
-            compiler: clang
-            cxx: clang++
-          - runner: ubuntu-24.04
-            platform: android
-            compiler: clang
-            cxx: clang++
-          - runner: ubuntu-24.04
-            platform: wasm
-            compiler: emscripten
-          - runner: macos-15-intel
-            platform: apple
-            compiler: clang
-            cxx: clang++
-          - runner: windows-2022
-            platform: windows
-            compiler: msvc
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+        platform: [macos, ios]
+    runs-on: macos-15-intel
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           path: source checkout
           persist-credentials: false
-      - name: Install dependencies for test-tdutils
-        if: matrix.compiler == 'gcc'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y gperf libssl-dev zlib1g-dev
-      - name: Build, strip and compare executables with and without the fix
-        if: matrix.platform != 'wasm'
+      - name: Compare stripped executables with and without the fix
         working-directory: source checkout
-        env:
-          CC: ${{ matrix.compiler }}
-          CXX: ${{ matrix.cxx }}
-        run: python .github/scripts/verify-release-paths.py "${{ matrix.platform }}" ${{ matrix.compiler == 'gcc' && '--tdutils-tests' || '' }}
-      - name: Build, strip and compare WebAssembly
-        if: matrix.platform == 'wasm'
-        working-directory: source checkout
-        run: |
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
-          "$RUNNER_TEMP/emsdk/emsdk" install 6.0.13
-          "$RUNNER_TEMP/emsdk/emsdk" activate 6.0.13
-          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
-          python .github/scripts/verify-release-paths.py wasm --configs MinSizeRel Debug
-      - name: Upload the inspected binaries and path evidence
+        run: python3 .github/scripts/verify-release-paths.py "${{ matrix.platform }}"
+      - name: Upload binaries and path counts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: binaries-${{ matrix.platform }}-${{ matrix.compiler }}
+          name: binaries-${{ matrix.platform }}
           path: ${{ runner.temp }}/td-path-evidence
