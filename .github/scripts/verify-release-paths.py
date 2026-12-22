@@ -1,106 +1,184 @@
 import argparse
 import os
 from pathlib import Path
+import re
+import shlex
+import shutil
 import subprocess
-import tempfile
 
 
-def run(*args):
-    print('+', ' '.join(map(str, args)), flush=True)
-    subprocess.run(args, check=True)
+CONFIGS = ("Release", "Debug", "MinSizeRel", "RelWithDebInfo")
+DEBUG_CONFIGS = ("Debug", "RelWithDebInfo")
+FIXTURE = ".github/scripts/path-test"
+LOGGING = "tdutils/td/utils/logging.cpp"
 
 
-def expect_source(archive, filename, root, remapped, debug_info):
-    contents = archive.read_bytes().replace(b'\\', b'/').lower()
-    checkout = (root.as_posix().lower() + '/').encode()
-    filename = filename.lower().encode()
-    marker = b'td_source_path:' if 'path_probe' in archive.name else b''
-    if remapped:
-        assert marker + filename + b'\0' in contents, f'{archive}: relative source path missing: {filename}'
-        if debug_info:
-            assert checkout in contents, f'{archive}: original path missing from debug information'
-        else:
-            assert checkout not in contents, f'{archive}: absolute checkout path still present'
+def run(*args, capture=False):
+    print("+", shlex.join(map(str, args)), flush=True)
+    return subprocess.run(args, check=True, text=True, capture_output=capture).stdout
+
+
+def llvm_tool(name):
+    return shutil.which(name) or Path(os.environ["ProgramFiles"]) / "LLVM" / "bin" / (name + ".exe")
+
+
+def source_paths(binary, root):
+    data = binary.read_bytes().lower()
+    prefix = (root.as_posix().lower() + "/").encode()
+    matches = re.findall(re.escape(prefix) + rb"[\x20-\x7e]*", data.replace(b"\\", b"/"))
+    wide = data.replace(b"\\\0", b"/\0")
+    count = len(matches) + wide.count(prefix.decode().encode("utf-16-le"))
+    return count, sorted({match.decode() for match in matches})
+
+
+def inspect(executable, directory, root, platform, mapped, include_tdutils):
+    directory.mkdir(parents=True, exist_ok=True)
+    stripped = directory / executable.name
+    shutil.copy2(executable, stripped)
+    raw_count, _ = source_paths(executable, root)
+    if platform == "windows":
+        run(llvm_tool("llvm-strip"), "--strip-debug", stripped)
+    elif platform == "android":
+        run(android_tool("llvm-strip"), "--strip-all", stripped)
+    elif platform == "wasm":
+        wasm_opt = Path(os.environ["EMSDK"]) / "upstream/bin/wasm-opt"
+        run(wasm_opt, "--strip-debug", stripped, "-o", stripped)
+    elif platform in ("macos", "ios"):
+        run("xcrun", "strip", "-S", "-x", stripped)
+        run("xcrun", "lipo", "-archs", stripped)
     else:
-        assert marker + checkout + filename + b'\0' in contents, f'{archive}: original source path missing: {filename}'
-    print(f'Checked {archive.name}: {filename.decode()}', flush=True)
+        run("strip", "--strip-all", stripped)
+    stripped_count, examples = source_paths(stripped, root)
+    print(f"Checkout-path occurrences: {raw_count} before strip, {stripped_count} after strip", flush=True)
+    for example in examples[:5]:
+        print(f"  {example}", flush=True)
+
+    contents = stripped.read_bytes().replace(b"\\", b"/").lower()
+    prefix = "" if mapped else root.as_posix().lower() + "/"
+    for label, filename in (("c++", "main.cpp"), ("c", "source.c")):
+        value = f"{label} source: {prefix}{FIXTURE}/{filename}"
+        assert value.encode() + b"\0" in contents, f"{stripped}: expected {value!r}"
+        print(f"  {value}", flush=True)
+    if include_tdutils:
+        assert (prefix + LOGGING).encode() + b"\0" in contents, f"{stripped}: missing linked tdutils logging path"
+        print(f"  Linked tdutils: {prefix + LOGGING}", flush=True)
+    assert (stripped_count == 0) == mapped, f"{stripped}: unexpected checkout paths after stripping"
+
+    if platform in ("linux", "macos", "windows"):
+        run(stripped)
+    return raw_count, stripped_count
 
 
-def check(args, root, base, platform, config):
-    windows = platform == 'windows'
-    multi_config = windows or args.multi_config
-    build = base / (platform if multi_config else f'{platform}-{config}')
+def inspect_debug(executable, build, root, platform, evidence, mapped):
+    if platform == "windows":
+        pdb = executable.with_suffix(".pdb")
+        dump = run(llvm_tool("llvm-pdbutil"), "dump", "-files", pdb, capture=True)
+        paths = [line.strip() for line in dump.splitlines() if "main.cpp" in line.lower() or "source.c" in line.lower()]
+        assert paths, f"{pdb}: source files missing from PDB"
+        main = [line.replace("\\", "/").lower() for line in paths if "main.cpp" in line.lower()]
+        absolute = any(root.as_posix().lower() + "/" + FIXTURE + "/main.cpp" in line for line in main)
+        for line in paths:
+            print(f"  PDB source file: {line}", flush=True)
+        assert absolute != mapped, f"{pdb}: source paths did not match the expected MSVC behavior"
+        return "rewritten" if mapped else "original"
+
+    if platform in ("macos", "ios"):
+        obj = build / "tdutils/path-test/CMakeFiles/path_test.dir/main.cpp.o"
+        dump = run("xcrun", "dwarfdump", "--debug-line", obj, capture=True)
+    else:
+        dump = run("readelf", "--debug-dump=rawline", executable, capture=True)
+    assert root.as_posix() in dump and "main.cpp" in dump, "original paths missing from DWARF line table"
+    print("  Original checkout path present in DWARF line table", flush=True)
+    (evidence / "debug-line.txt").write_text(dump, encoding="utf-8")
+    return "original"
+
+
+def android_tool(name):
+    return Path(os.environ["ANDROID_NDK_LATEST_HOME"]) / "toolchains/llvm/prebuilt/linux-x86_64/bin" / name
+
+
+def check(platform, config, variant, root, temp, evidence):
+    windows = platform == "windows"
+    build = temp / platform / variant
     if windows:
-        generator = ['-G', 'Visual Studio 17 2022', '-A', 'x64']
-    elif args.multi_config:
-        generator = ['-G', 'Ninja Multi-Config']
+        options = ["-G", "Visual Studio 17 2022", "-A", "x64",
+                   "-DCMAKE_CONFIGURATION_TYPES=" + ";".join(CONFIGS)]
     else:
-        generator = ['-G', 'Ninja']
-    platform_args = []
-    if platform == 'macos':
-        platform_args = ['-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64']
-    if platform == 'ios':
-        platform_args = [f'-DCMAKE_TOOLCHAIN_FILE={root / "CMake/iOS.cmake"}', '-DIOS_PLATFORM=OS']
-    if not (build / 'CMakeCache.txt').is_file():
-        configs = ';'.join(args.configs)
-        build_type = f'-DCMAKE_CONFIGURATION_TYPES={configs}' if multi_config else f'-DCMAKE_BUILD_TYPE={config}'
-        run('cmake', '-S', root, '-B', build, *generator, *platform_args,
-            build_type, '-DBUILD_TESTING=OFF', '-DTDUTILS_MIME_TYPE=OFF',
-            '-DTDUTILS_USE_EXTERNAL_DEPENDENCIES=OFF', '-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON')
-    targets = ['td_c_path_probe', 'td_cxx_path_probe']
-    if config == 'Release':
-        targets.append('tdutils')
-    run('cmake', '--build', build, '--config', config, '--target', *targets, '--parallel', '4')
-    output = build / 'tdutils'
-    if multi_config:
-        output /= config
-    prefix, extension = ('', '.lib') if windows else ('lib', '.a')
-    remapped = config in ('Release', 'MinSizeRel') or (config == 'RelWithDebInfo' and not windows)
-    for target, filename in [('td_c_path_probe', 'path_probe.c'), ('td_cxx_path_probe', 'path_probe.cpp'),
-                             ('tdutils', 'td/utils/logging.cpp')]:
-        if target not in targets:
-            continue
-        archive = output / (prefix + target + extension)
-        if target == 'tdutils' and platform in ('macos', 'ios'):
-            run('xcrun', 'lipo', '-archs', archive)
-        expect_source(archive, 'tdutils/' + filename, root, remapped, config == 'RelWithDebInfo')
+        build /= config
+        options = ["-G", "Ninja", f"-DCMAKE_BUILD_TYPE={config}"]
+    if platform == "macos":
+        options.append("-DCMAKE_OSX_ARCHITECTURES=x86_64;arm64")
+    elif platform == "ios":
+        options.extend([f"-DCMAKE_TOOLCHAIN_FILE={root / 'CMake/iOS.cmake'}", "-DIOS_PLATFORM=OS",
+                        "-DIOS_DEPLOYMENT_TARGET=13.0"])
+    elif platform == "android":
+        ndk = Path(os.environ["ANDROID_NDK_LATEST_HOME"])
+        options.extend([f"-DCMAKE_TOOLCHAIN_FILE={ndk / 'build/cmake/android.toolchain.cmake'}",
+                        "-DANDROID_ABI=arm64-v8a", "-DANDROID_PLATFORM=android-24"])
+    if variant == "baseline":
+        options.extend(["-DHAVE_C_SOURCE_PATH_FLAG=OFF", "-DHAVE_CXX_SOURCE_PATH_FLAG=OFF"])
+    if variant == "force-msvc-debug":
+        options.append("-DFORCE_TRIM_IN_DEBUG=ON")
+    if not (build / "CMakeCache.txt").exists():
+        cmake = ["emcmake", "cmake"] if platform == "wasm" else ["cmake"]
+        run(*cmake, "-S", root, "-B", build, *options, "-DBUILD_TESTING=OFF",
+            "-DTDUTILS_MIME_TYPE=OFF", "-DTDUTILS_USE_EXTERNAL_DEPENDENCIES=OFF",
+            "-DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON")
+    run("cmake", "--build", build, "--config", config, "--target", "path_test", "--parallel", "4")
+    output = build / "tdutils/path-test"
+    if windows:
+        exe = output / config / "path_test.exe"
+    else:
+        exe = output / ("path_test.wasm" if platform == "wasm" else "path_test")
+    artifacts = evidence / platform / config / variant
+    mapped = variant == "force-msvc-debug" or (
+        variant == "patched" and (not windows or config not in DEBUG_CONFIGS)
+    )
+    with_tdutils = config == ("MinSizeRel" if platform == "wasm" else "Release")
+    before, after = inspect(exe, artifacts, root, platform, mapped, with_tdutils)
+    debug = "—"
+    if config in DEBUG_CONFIGS and platform not in ("android", "wasm"):
+        debug = inspect_debug(exe, build, root, platform, artifacts, mapped)
+    return f"| {platform} | {config} | {variant} | {before} | {after} | {debug} |\n"
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('source', type=Path)
-    parser.add_argument('platform', choices=['macos', 'ios', 'windows', 'linux'], nargs='+')
-    parser.add_argument('--multi-config', action='store_true')
-    parser.add_argument('--configs', nargs='+', default=['Release', 'Debug'])
+    parser.add_argument("platform", choices=("linux", "apple", "windows", "android", "wasm"))
+    parser.add_argument("--configs", nargs="+", choices=CONFIGS, default=CONFIGS)
     args = parser.parse_args()
-    root = args.source.resolve()
-    cmake = root / 'tdutils/CMakeLists.txt'
+    root = Path.cwd()
+    temp = Path(os.environ["RUNNER_TEMP"])
+    evidence = temp / "td-path-evidence"
+    evidence.mkdir(exist_ok=True)
+    platforms = ("macos", "ios") if args.platform == "apple" else (args.platform,)
+    rows = [
+        "| Platform | Configuration | Build | Checkout paths before strip | Checkout paths after strip | Debug source paths |\n",
+        "| --- | --- | --- | ---: | ---: | --- |\n",
+    ]
+    cmake = root / "tdutils/CMakeLists.txt"
     original = cmake.read_bytes()
-    c_probe = root / 'tdutils/path_probe.c'
-    cxx_probe = root / 'tdutils/path_probe.cpp'
-    assert not c_probe.exists() and not cxx_probe.exists()
-    probe_source = 'const char *td_path_probe(void) { return "td_source_path:" __FILE__; }\n'
     try:
-        c_probe.write_text(probe_source)
-        cxx_probe.write_text(probe_source)
-        with cmake.open('ab') as config:
-            config.write(b'''
-add_library(td_c_path_probe STATIC path_probe.c)
-add_library(td_cxx_path_probe STATIC path_probe.cpp)
-if (MSVC)
-  target_compile_options(td_c_path_probe PRIVATE /FC)
-  target_compile_options(td_cxx_path_probe PRIVATE /FC)
-endif()
-''')
-        with tempfile.TemporaryDirectory(prefix='td-release-paths-', dir=os.environ.get('RUNNER_TEMP')) as directory:
-            for platform in args.platform:
-                for config in args.configs:
-                    check(args, root, Path(directory), platform, config)
+        with cmake.open("ab") as file:
+            file.write(f'\nadd_subdirectory("${{TDLib_SOURCE_DIR}}/{FIXTURE}" path-test)\n'.encode())
+        for platform in platforms:
+            for config in args.configs:
+                variants = ["baseline", "patched"]
+                if platform == "windows" and config in DEBUG_CONFIGS:
+                    variants.append("force-msvc-debug")
+                for variant in variants:
+                    print(f"\n{platform} {config}: {variant}", flush=True)
+                    rows.append(check(platform, config, variant, root, temp, evidence))
     finally:
         cmake.write_bytes(original)
-        c_probe.unlink(missing_ok=True)
-        cxx_probe.unlink(missing_ok=True)
+        report = ("The baseline disables the two compiler flag checks. Both builds use "
+                  "the same source tree, compiler and configuration. The executable scan counts "
+                  "the absolute checkout prefix in ASCII and UTF-16LE. Release (MinSizeRel for WebAssembly) builds "
+                  "also link TDLib's tdutils and check the path from logging.cpp.\n\n" + "".join(rows))
+        (evidence / "results.md").write_text(report, encoding="utf-8")
+        if "GITHUB_STEP_SUMMARY" in os.environ:
+            Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(report, encoding="utf-8")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()
