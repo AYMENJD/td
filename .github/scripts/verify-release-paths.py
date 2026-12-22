@@ -165,7 +165,7 @@ def check_tdutils_tests(variant, root, temp, evidence):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("platform", choices=("linux", "macos", "ios", "windows", "android", "wasm"))
+    parser.add_argument("platform", choices=("linux", "apple", "macos", "ios", "windows", "android", "wasm"))
     parser.add_argument("--configs", nargs="+", choices=CONFIGS, default=CONFIGS)
     parser.add_argument("--tdutils-tests", action="store_true")
     args = parser.parse_args()
@@ -173,6 +173,7 @@ def main():
     temp = Path(os.environ["RUNNER_TEMP"])
     evidence = temp / "td-path-evidence"
     evidence.mkdir(exist_ok=True)
+    platforms = ("macos", "ios") if args.platform == "apple" else (args.platform,)
     rows = [
         "| Platform | Configuration | Build | Checkout paths before strip | Checkout paths after strip | Debug source paths |\n",
         "| --- | --- | --- | ---: | ---: | --- |\n",
@@ -182,13 +183,14 @@ def main():
     try:
         with cmake.open("ab") as file:
             file.write(f'\nadd_subdirectory("${{TDLib_SOURCE_DIR}}/{FIXTURE}" path-test)\n'.encode())
-        for config in args.configs:
-            variants = ["baseline", "patched"]
-            if args.platform == "windows" and config in DEBUG_CONFIGS:
-                variants.append("force-msvc-debug")
-            for variant in variants:
-                print(f"\n{args.platform} {config}: {variant}", flush=True)
-                rows.append(check(args.platform, config, variant, root, temp, evidence))
+        for platform in platforms:
+            for config in args.configs:
+                variants = ["baseline", "patched"]
+                if platform == "windows" and config in DEBUG_CONFIGS:
+                    variants.append("force-msvc-debug")
+                for variant in variants:
+                    print(f"\n{platform} {config}: {variant}", flush=True)
+                    rows.append(check(platform, config, variant, root, temp, evidence))
         if args.tdutils_tests:
             for variant in ("baseline", "patched"):
                 rows.append(check_tdutils_tests(variant, root, temp, evidence))
