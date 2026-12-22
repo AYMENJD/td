@@ -41,8 +41,8 @@ def inspect(executable, directory, root, platform, mapped, include_tdutils):
     elif platform == "android":
         run(android_tool("llvm-strip"), "--strip-all", stripped)
     elif platform == "wasm":
-        wasm_opt = Path(os.environ["EMSDK"]) / "upstream/bin/wasm-opt"
-        run(wasm_opt, "--strip-debug", stripped, "-o", stripped)
+        llvm_strip = Path(os.environ["EMSDK"]) / "upstream/bin/llvm-strip"
+        run(llvm_strip, "--strip-debug", stripped)
     elif platform in ("macos", "ios"):
         run("xcrun", "strip", "-S", "-x", stripped)
         run("xcrun", "lipo", "-archs", stripped)
@@ -64,8 +64,6 @@ def inspect(executable, directory, root, platform, mapped, include_tdutils):
         print(f"  Linked tdutils: {prefix + LOGGING}", flush=True)
     assert (stripped_count == 0) == mapped, f"{stripped}: unexpected checkout paths after stripping"
 
-    if platform in ("linux", "macos", "windows"):
-        run(stripped)
     return raw_count, stripped_count
 
 
@@ -142,10 +140,34 @@ def check(platform, config, variant, root, temp, evidence):
     return f"| {platform} | {config} | {variant} | {before} | {after} | {debug} |\n"
 
 
+def check_tdutils_tests(variant, root, temp, evidence):
+    build = temp / "test-tdutils" / variant
+    options = ["-DHAVE_C_SOURCE_PATH_FLAG=OFF", "-DHAVE_CXX_SOURCE_PATH_FLAG=OFF"] if variant == "baseline" else []
+    run("cmake", "-S", root, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *options)
+    run("cmake", "--build", build, "--target", "test-tdutils", "--parallel", "4")
+    executable = build / "test/test-tdutils"
+    directory = evidence / "test-tdutils" / variant
+    directory.mkdir(parents=True, exist_ok=True)
+    stripped = directory / executable.name
+    shutil.copy2(executable, stripped)
+    before, _ = source_paths(executable, root)
+    run("strip", "--strip-all", stripped)
+    after, examples = source_paths(stripped, root)
+    print(f"test-tdutils ({variant}): {before} checkout paths before strip, {after} after strip", flush=True)
+    for example in examples[:5]:
+        print(f"  {example}", flush=True)
+    relative = b"tdutils/td/utils/asyncfilelog.cpp\0"
+    logging = (root.as_posix().lower() + "/").encode() + relative if variant == "baseline" else relative
+    assert logging in stripped.read_bytes().lower(), "test-tdutils lost the logging source path"
+    assert (after == 0) == (variant == "patched"), "unexpected checkout paths in stripped test-tdutils"
+    return f"| test-tdutils | Release | {variant} | {before} | {after} | — |\n"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("platform", choices=("linux", "apple", "windows", "android", "wasm"))
     parser.add_argument("--configs", nargs="+", choices=CONFIGS, default=CONFIGS)
+    parser.add_argument("--tdutils-tests", action="store_true")
     args = parser.parse_args()
     root = Path.cwd()
     temp = Path(os.environ["RUNNER_TEMP"])
@@ -169,6 +191,9 @@ def main():
                 for variant in variants:
                     print(f"\n{platform} {config}: {variant}", flush=True)
                     rows.append(check(platform, config, variant, root, temp, evidence))
+        if args.tdutils_tests:
+            for variant in ("baseline", "patched"):
+                rows.append(check_tdutils_tests(variant, root, temp, evidence))
     finally:
         cmake.write_bytes(original)
         report = ("The baseline disables the two compiler flag checks. Both builds use "

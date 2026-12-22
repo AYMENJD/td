@@ -44,13 +44,18 @@ jobs:
         with:
           path: source checkout
           persist-credentials: false
+      - name: Install dependencies for test-tdutils
+        if: matrix.compiler == 'gcc'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gperf libssl-dev zlib1g-dev
       - name: Build, strip and compare executables with and without the fix
         if: matrix.platform != 'wasm'
         working-directory: source checkout
         env:
           CC: ${{ matrix.compiler }}
           CXX: ${{ matrix.cxx }}
-        run: python .github/scripts/verify-release-paths.py "${{ matrix.platform }}"
+        run: python .github/scripts/verify-release-paths.py "${{ matrix.platform }}" ${{ matrix.compiler == 'gcc' && '--tdutils-tests' || '' }}
       - name: Build, strip and compare WebAssembly
         if: matrix.platform == 'wasm'
         working-directory: source checkout
