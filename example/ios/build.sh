@@ -1,8 +1,6 @@
 #!/bin/sh
 cd $(dirname $0)
 td_path=$(grealpath ../..)
-# Keep source paths embedded by __FILE__ relative to the TDLib checkout.
-path_map="-ffile-prefix-map=${td_path}/="
 
 rm -rf build
 mkdir -p build
@@ -67,8 +65,7 @@ do
     mkdir -p $build
     mkdir -p $install
     cd $build
-    CFLAGS="${CFLAGS:+$CFLAGS }$path_map" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$path_map" \
-      cmake "$td_path" $options $other_options -DCMAKE_INSTALL_PREFIX=../${install} || exit 1
+    cmake $td_path $options $other_options -DCMAKE_INSTALL_PREFIX=../${install}
     ZERO_AR_DATE=1 make -j3 install || exit
     cd ..
     install_name_tool -id @rpath/libtdjson.dylib ${install}/lib/libtdjson.dylib
