@@ -39,12 +39,20 @@ def paths(binary):
 
 
 def flag_check(args, generator):
-    out = run(args.cmake, f"-H{ROOT / '.github/scripts/flag-check'}", f"-B{TEMP / 'flag-check'}", *generator,
-              capture=True).stdout
+    command = [args.cmake, f"-H{ROOT / '.github/scripts/flag-check'}", *generator]
+    if WINDOWS:
+        result = run(*command, f"-B{TEMP / 'flag-check-raw'}", check=False, capture=True)
+        aborted = result.returncode != 0 and "Invalid character escape" in result.stdout
+        report(f"flag check with the real path: CMake is aborted by backslashes: {aborted}")
+        assert aborted
+        command.append("-DESCAPE_BACKSLASHES=ON")
+    out = run(*command, f"-B{TEMP / 'flag-check'}", capture=True).stdout
     values = dict(re.findall(r"RESULT (\w+)=(\d)", out))
-    report(f"flag check from a path with a space: real path C={values['REAL_C']} CXX={values['REAL_CXX']}, "
-           f"test flag C={values['TEST_C']} CXX={values['TEST_CXX']}")
-    assert values == {"REAL_C": "0", "REAL_CXX": "0", "TEST_C": "1", "TEST_CXX": "1"}
+    report(f"flag check from a path with a space{' and escaped backslashes' if WINDOWS else ''}: "
+           f"real path C={values['REAL_C']} CXX={values['REAL_CXX']}, test flag C={values['TEST_C']} CXX={values['TEST_CXX']}")
+    assert values["TEST_C"] == values["TEST_CXX"] == "1"
+    if not WINDOWS:
+        assert values["REAL_C"] == values["REAL_CXX"] == "0"
 
 
 def configure(args, generator, build, *options, check=True):
