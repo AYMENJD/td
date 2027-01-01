@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   windows-full:
+    if: "!contains(github.event.head_commit.message, '[vs2017 only]')"
     name: Full TDLib / Visual Studio 2022
     runs-on: windows-2022
     timeout-minutes: 240
@@ -31,6 +32,7 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   windows-command-line:
+    if: "!contains(github.event.head_commit.message, '[vs2017 only]')"
     name: ${{ matrix.generator }} / CMake ${{ matrix.cmake }} / MSVC 2022
     strategy:
       fail-fast: false
@@ -83,12 +85,19 @@ jobs:
           $p = Start-Process -Wait -PassThru .\vs_buildtools.exe -ArgumentList '--quiet','--wait','--norestart','--nocache','--add','Microsoft.VisualStudio.Workload.VCTools','--includeRecommended'
           "Installer exit code $($p.ExitCode)"
           if ($p.ExitCode -notin 0, 3010) { exit 1 }
+      - name: Show Visual Studio instances and Windows SDKs
+        run: |
+          & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -all -products * -format text | Select-String 'installationPath|installationVersion'
+          Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Include" -Name
       - working-directory: source checkout
+        env:
+          VS150COMNTOOLS: C:\Program Files (x86)\Microsoft Visual Studio\2017\BuildTools\Common7\Tools\
         run: >
-          python .github/scripts/verify-review.py small --old-must-fail
+          python .github/scripts/verify-review.py small --old-must-fail --option=-DCMAKE_SYSTEM_VERSION=10.0.17763.0
           --cmake C:\cmake310\cmake-3.10.3-win64-x64\bin\cmake.exe --generator "Visual Studio 15 2017 Win64"
 
   linux-full:
+    if: "!contains(github.event.head_commit.message, '[vs2017 only]')"
     name: Full TDLib / GCC / CMake 3.10.3
     runs-on: ubuntu-24.04
     timeout-minutes: 180

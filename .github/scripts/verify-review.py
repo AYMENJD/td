@@ -93,7 +93,7 @@ def small(args, generator):
 
 def full(args, generator):
     build = ROOT / "build"
-    configure(args, generator, build, *args.option)
+    configure(args, generator, build)
     run(args.cmake, "--build", build, "--config", "Release", "--target", "tdjson",
         *(["--", "/m", "/v:m"] if WINDOWS else ["--", "-j4"]))
     name = "tdjson.dll" if WINDOWS else "libtdjson.so"
@@ -121,7 +121,7 @@ def main():
     assert " " in str(ROOT)
     version = subprocess.run([args.cmake, "--version"], check=True, stdout=subprocess.PIPE, text=True).stdout.split("\n")[0]
     report(f"{version}, {' '.join(args.generator)}, source directory \"{ROOT}\"")
-    generator = ["-G", args.generator[0]] + (["-A", args.generator[1]] if len(args.generator) > 1 else [])
+    generator = ["-G", args.generator[0]] + (["-A", args.generator[1]] if len(args.generator) > 1 else []) + args.option
     flag_check(args, generator)
     small(args, generator) if args.mode == "small" else full(args, generator)
 
