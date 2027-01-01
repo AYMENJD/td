@@ -1,0 +1,105 @@
+name: Check review changes
+
+on:
+  push:
+    branches:
+      - ci/apple-release-build-paths
+
+permissions:
+  contents: read
+
+jobs:
+  windows-full:
+    name: Full TDLib / Visual Studio 2022
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: source checkout
+          persist-credentials: false
+      - run: C:\vcpkg\vcpkg.exe install gperf:x64-windows openssl:x64-windows zlib:x64-windows
+      - working-directory: source checkout
+        run: >
+          python .github/scripts/verify-review.py full --generator "Visual Studio 17 2022" x64
+          --option=-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake
+          --option=-DTD_ENABLE_MULTI_PROCESSOR_COMPILATION=ON
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-windows
+          path: ${{ runner.temp }}/evidence
+
+  windows-command-line:
+    name: ${{ matrix.generator }} / CMake ${{ matrix.cmake }} / MSVC 2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - generator: NMake Makefiles
+            cmake: 3.10.3
+          - generator: Ninja
+            cmake: 3.10.3
+          - generator: Ninja
+            cmake: default
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: source checkout
+          persist-credentials: false
+      - name: Get CMake 3.10.3
+        run: |
+          curl.exe -sSfL -o cmake.zip https://github.com/Kitware/CMake/releases/download/v3.10.3/cmake-3.10.3-win64-x64.zip
+          Expand-Archive cmake.zip -DestinationPath C:\cmake310
+      - working-directory: source checkout
+        shell: cmd
+        env:
+          CC: cl
+          CXX: cl
+          CMAKE_EXE: ${{ matrix.cmake == 'default' && 'cmake' || 'C:\cmake310\cmake-3.10.3-win64-x64\bin\cmake.exe' }}
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          python .github/scripts/verify-review.py small --cmake "%CMAKE_EXE%" --generator "${{ matrix.generator }}"
+
+  windows-vs2017:
+    name: Visual Studio 2017 / CMake 3.10.3
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: source checkout
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Get CMake 3.10.3
+        run: |
+          curl.exe -sSfL -o cmake.zip https://github.com/Kitware/CMake/releases/download/v3.10.3/cmake-3.10.3-win64-x64.zip
+          Expand-Archive cmake.zip -DestinationPath C:\cmake310
+      - name: Install Visual Studio 2017 Build Tools
+        run: |
+          curl.exe -sSfL -o vs_buildtools.exe https://aka.ms/vs/15/release/vs_buildtools.exe
+          $p = Start-Process -Wait -PassThru .\vs_buildtools.exe -ArgumentList '--quiet','--wait','--norestart','--nocache','--add','Microsoft.VisualStudio.Workload.VCTools','--includeRecommended'
+          "Installer exit code $($p.ExitCode)"
+          if ($p.ExitCode -notin 0, 3010) { exit 1 }
+      - working-directory: source checkout
+        run: >
+          python .github/scripts/verify-review.py small --old-must-fail
+          --cmake C:\cmake310\cmake-3.10.3-win64-x64\bin\cmake.exe --generator "Visual Studio 15 2017 Win64"
+
+  linux-full:
+    name: Full TDLib / GCC / CMake 3.10.3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: source checkout
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gperf libssl-dev zlib1g-dev
+          curl -sSfL https://github.com/Kitware/CMake/releases/download/v3.10.3/cmake-3.10.3-Linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP"
+      - working-directory: source checkout
+        run: python3 .github/scripts/verify-review.py full --cmake "$RUNNER_TEMP/cmake-3.10.3-Linux-x86_64/bin/cmake" --generator "Unix Makefiles"
