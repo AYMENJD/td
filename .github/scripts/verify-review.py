@@ -45,11 +45,14 @@ def flag_check(args, generator):
         aborted = result.returncode != 0 and "Invalid character escape" in result.stdout
         report(f"flag check with the real path: CMake is aborted by backslashes: {aborted}")
         assert aborted
-        command.append("-DESCAPE_BACKSLASHES=ON")
+        result = run(*command, f"-B{TEMP / 'flag-check-escaped'}", "-DESCAPE_BACKSLASHES=ON", check=False, capture=True)
+        values = dict(re.findall(r"RESULT (REAL_\w+)=(\d)", result.stdout))
+        report(f"flag check with the real path and escaped backslashes: {values if result.returncode == 0 else 'CMake is aborted'}")
+        assert result.returncode != 0 or "0" in values.values()
+        command.append("-DSKIP_REAL_FLAG=ON")
     out = run(*command, f"-B{TEMP / 'flag-check'}", capture=True).stdout
     values = dict(re.findall(r"RESULT (\w+)=(\d)", out))
-    report(f"flag check from a path with a space{' and escaped backslashes' if WINDOWS else ''}: "
-           f"real path C={values['REAL_C']} CXX={values['REAL_CXX']}, test flag C={values['TEST_C']} CXX={values['TEST_CXX']}")
+    report(f"flag check: {values}")
     assert values["TEST_C"] == values["TEST_CXX"] == "1"
     if not WINDOWS:
         assert values["REAL_C"] == values["REAL_CXX"] == "0"

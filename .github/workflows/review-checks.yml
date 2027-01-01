@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   windows-full:
-    if: "!contains(github.event.head_commit.message, '[vs2017 only]')"
+    if: "!contains(github.event.head_commit.message, '[small only]')"
     name: Full TDLib / Visual Studio 2022
     runs-on: windows-2022
     timeout-minutes: 240
@@ -32,7 +32,6 @@ jobs:
           path: ${{ runner.temp }}/evidence
 
   windows-command-line:
-    if: "!contains(github.event.head_commit.message, '[vs2017 only]')"
     name: ${{ matrix.generator }} / CMake ${{ matrix.cmake }} / MSVC 2022
     strategy:
       fail-fast: false
@@ -97,7 +96,7 @@ jobs:
           --cmake C:\cmake310\cmake-3.10.3-win64-x64\bin\cmake.exe --generator "Visual Studio 15 2017 Win64"
 
   linux-full:
-    if: "!contains(github.event.head_commit.message, '[vs2017 only]')"
+    if: "!contains(github.event.head_commit.message, '[small only]')"
     name: Full TDLib / GCC / CMake 3.10.3
     runs-on: ubuntu-24.04
     timeout-minutes: 180
